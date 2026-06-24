@@ -175,6 +175,10 @@ const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _p = new THREE.Vector3();
+const _m4 = new THREE.Matrix4();
+const _zero = new THREE.Vector3(0, 0, 0);
+const _eRight = new THREE.Vector3();
+const _eUp = new THREE.Vector3();
 
 function forwardOf(obj, out = new THREE.Vector3()) {
   return out.set(0, 0, -1).applyQuaternion(obj.quaternion);
@@ -292,6 +296,15 @@ const SFX = (() => {
       nodes.warnSynth.triggerAttackRelease(440, 0.18);
       nodes.warnSynth.frequency.rampTo(660, 0.18);
     },
+    touchdown() {
+      if (!started) return;
+      nodes.expNoise.triggerAttackRelease(0.22);   // tyre chirp + thud
+      nodes.expBoom.triggerAttackRelease(70, 0.16);
+    },
+    gear() {
+      if (!started) return;
+      nodes.gunNoise.triggerAttackRelease(0.18);    // gear servo whir
+    },
     // engine drone tracks throttle / afterburner
     setEngine(throttle01, afterburner) {
       if (!started) return;
@@ -369,28 +382,92 @@ function makeNighthawk(color = 0x23262b) {
   exhaust.position.set(0, 0.05, 3.5);
   group.userData.exhaust = exhaust;
   group.add(exhaust);
+
+  // retractable landing gear (nose + two mains) — scaled into the belly when up
+  const gearGroup = new THREE.Group();
+  const strutMat = new THREE.MeshStandardMaterial({ color: 0x2a2d33, metalness: 0.7, roughness: 0.5 });
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x0c0d10, metalness: 0.1, roughness: 0.9 });
+  const gearLeg = (x, z) => {
+    const leg = new THREE.Group();
+    const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.2, 6), strutMat);
+    strut.position.y = -0.6;
+    const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.22, 12), tireMat);
+    tire.rotation.z = Math.PI / 2;
+    tire.position.y = -1.2;
+    leg.add(strut); leg.add(tire);
+    leg.position.set(x, -0.4, z);
+    return leg;
+  };
+  gearGroup.add(gearLeg(0, -2.6));    // nose gear
+  gearGroup.add(gearLeg(-1.4, 0.9));  // left main
+  gearGroup.add(gearLeg(1.4, 0.9));   // right main
+  group.userData.gear = gearGroup;
+  group.add(gearGroup);
   return group;
 }
 
 function makeEnemyJet() {
   const group = new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0xb23440, metalness: 0.4, roughness: 0.6, flatShading: true, side: THREE.DoubleSide,
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: 0x7c8794, metalness: 0.6, roughness: 0.45, flatShading: true, side: THREE.DoubleSide,
   });
-  const pos = [
-    0, 0, -4, 2.6, 0, 2.4, -2.6, 0, 2.4,
-    0, 0, -4, 0, 0.7, 1.5, 2.6, 0, 2.4,
-    0, 0, -4, -2.6, 0, 2.4, 0, 0.7, 1.5,
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: 0xb23440, metalness: 0.4, roughness: 0.5, flatShading: true, side: THREE.DoubleSide,
+  });
+
+  // faceted fuselage spindle (nose at -z, like the player)
+  const V = {
+    nose: [0, 0, -5.2], top: [0, 0.55, -0.5], bot: [0, -0.45, -0.3],
+    sideL: [0.62, 0.02, -0.6], sideR: [-0.62, 0.02, -0.6], tail: [0, 0.12, 3.6],
+  };
+  const tris = [
+    ["nose", "top", "sideL"], ["nose", "sideL", "bot"],
+    ["nose", "sideR", "top"], ["nose", "bot", "sideR"],
+    ["tail", "sideL", "top"], ["tail", "bot", "sideL"],
+    ["tail", "top", "sideR"], ["tail", "sideR", "bot"],
   ];
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  geo.computeVertexNormals();
-  group.add(new THREE.Mesh(geo, mat));
-  const glowMat = new THREE.MeshBasicMaterial({ color: 0xff7a3d });
+  const fpos = [];
+  for (const t of tris) for (const n of t) fpos.push(V[n][0], V[n][1], V[n][2]);
+  const fuse = new THREE.BufferGeometry();
+  fuse.setAttribute("position", new THREE.Float32BufferAttribute(fpos, 3));
+  fuse.computeVertexNormals();
+  group.add(new THREE.Mesh(fuse, bodyMat));
+
+  // swept delta wings (mirrored via negative scale; flat shading keeps lighting right)
+  const mkTri = (arr) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
+    g.computeVertexNormals();
+    return g;
+  };
+  const wingGeo = mkTri([0.4, 0, -0.6, 3.6, -0.05, 1.7, 0.3, 0, 2.3]);
+  const stabGeo = mkTri([0.2, 0.1, 2.5, 1.5, 0.12, 3.6, 0.2, 0.1, 3.6]);
+  for (const s of [1, -1]) {
+    const w = new THREE.Mesh(wingGeo, bodyMat); w.scale.x = s; group.add(w);
+    const st = new THREE.Mesh(stabGeo, accentMat); st.scale.x = s; group.add(st);
+  }
+
+  // twin canted tail fins
+  const finGeo = mkTri([0, 0, 2.4, 0, 1.3, 3.4, 0, 0, 3.5]);
+  for (const s of [-1, 1]) {
+    const fin = new THREE.Mesh(finGeo, bodyMat);
+    fin.position.set(s * 0.5, 0.15, 0); fin.rotation.z = s * 0.2; group.add(fin);
+  }
+
+  // canopy
+  const canopy = new THREE.Mesh(
+    new THREE.SphereGeometry(0.4, 8, 6),
+    new THREE.MeshStandardMaterial({ color: 0x0a0c10, metalness: 0.9, roughness: 0.15 })
+  );
+  canopy.scale.set(0.7, 0.6, 1.4); canopy.position.set(0, 0.42, -1.7); group.add(canopy);
+
+  // afterburner glow
+  const glowMat = new THREE.MeshBasicMaterial({ color: 0xff7a3d, transparent: true, opacity: 0.9 });
   glowMat.color.multiplyScalar(1.8);
-  const glow = new THREE.Mesh(new THREE.SphereGeometry(0.35, 6, 6), glowMat);
-  glow.position.set(0, 0.1, 2.4);
+  const glow = new THREE.Mesh(new THREE.SphereGeometry(0.4, 8, 8), glowMat);
+  glow.scale.z = 1.7; glow.position.set(0, 0.12, 3.8);
   group.add(glow);
+  group.userData.glow = glow;
   return group;
 }
 
@@ -406,6 +483,9 @@ const player = {
   health: 100, missiles: 6,
   gunCooldown: 0, missileCooldown: 0, invuln: 0, afterburner: false,
   lockTarget: null, lockProgress: 0, gForce: 1,
+  // ground / takeoff / landing state
+  onGround: true, everAirborne: false, gear: 1, gearDown: true,
+  groundSpeed: 0, repairing: false, landScored: false,
 };
 
 // ===================================================================
@@ -421,6 +501,14 @@ const DRAG = 0.012;    // parasitic drag — sets ~90 u/s level top speed
 const INDUCED = 0.06;  // induced drag when the nose is off the velocity vector
 const T_CRUISE = 98;   // military thrust  → ~90 u/s
 const T_BOOST = 690;   // afterburner      → ~240 u/s
+
+// --- airbase / takeoff / landing tuning ---
+const RUNWAY = { x: 0, z: 0, width: 90, length: 2600, y: 0.8 };
+const GEAR_HEIGHT = 8;        // jet altitude with the wheels on the runway
+const ROTATE_SPEED = 80;      // airspeed at which the nose can be lifted
+const TOUCHDOWN_VS = 60;      // max safe descent rate at touchdown (u/s)
+const GROUND_ACCEL_AB = 85;   // takeoff-roll acceleration on afterburner
+const GROUND_FRICTION = 0.6;  // rolling resistance / wheel braking
 const physWorld = new CANNON.World({ gravity: new CANNON.Vec3(0, -GRAV, 0) });
 physWorld.broadphase = new CANNON.NaiveBroadphase();
 const jetBody = new CANNON.Body({
@@ -432,15 +520,90 @@ physWorld.addBody(jetBody);
 const _cf = new CANNON.Vec3();
 
 // ===================================================================
+// Airbase — runway, lighting and scenery (built once)
+// ===================================================================
+const airbase = new THREE.Group();
+scene.add(airbase);
+const runwayLightMat = new THREE.MeshBasicMaterial({ color: 0xfff1b0 });
+runwayLightMat.color.multiplyScalar(2.2);   // HDR → blooms
+function buildAirbase() {
+  const { width: W, length: L, y } = RUNWAY;
+  // asphalt + shoulders
+  const asphalt = new THREE.Mesh(
+    new THREE.PlaneGeometry(W, L),
+    new THREE.MeshStandardMaterial({ color: 0x14171c, roughness: 0.95, metalness: 0 })
+  );
+  asphalt.rotation.x = -Math.PI / 2; asphalt.position.set(0, y, 0); airbase.add(asphalt);
+  const shoulder = new THREE.Mesh(
+    new THREE.PlaneGeometry(W + 30, L + 40),
+    new THREE.MeshStandardMaterial({ color: 0x1b2733, roughness: 1 })
+  );
+  shoulder.rotation.x = -Math.PI / 2; shoulder.position.set(0, y - 0.1, 0); airbase.add(shoulder);
+  // centerline dashes
+  const stripeMat = new THREE.MeshBasicMaterial({ color: 0xdfe6ee });
+  for (let z = -L / 2 + 60; z < L / 2 - 60; z += 80) {
+    const dash = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 34), stripeMat);
+    dash.rotation.x = -Math.PI / 2; dash.position.set(0, y + 0.05, z); airbase.add(dash);
+  }
+  // threshold "piano keys" at both ends
+  for (const end of [-1, 1]) {
+    for (let i = -3; i <= 3; i++) {
+      const bar = new THREE.Mesh(new THREE.PlaneGeometry(6, 40), stripeMat);
+      bar.rotation.x = -Math.PI / 2;
+      bar.position.set(i * 10, y + 0.05, end * (L / 2 - 30)); airbase.add(bar);
+    }
+  }
+  // runway edge lights
+  for (let z = -L / 2; z <= L / 2; z += 110) {
+    for (const sx of [-1, 1]) {
+      const light = new THREE.Mesh(new THREE.SphereGeometry(1.1, 6, 6), runwayLightMat);
+      light.position.set(sx * (W / 2 + 3), y + 1.5, z); airbase.add(light);
+    }
+  }
+  // approach lights leading up to the north threshold
+  for (let i = 1; i <= 8; i++) {
+    const light = new THREE.Mesh(new THREE.SphereGeometry(1.4, 6, 6), runwayLightMat);
+    light.position.set(0, y + 1.2, -L / 2 - i * 60); airbase.add(light);
+  }
+  // scenery: hangars + control tower beside the strip
+  const concrete = new THREE.MeshStandardMaterial({ color: 0x3a4150, roughness: 0.9, metalness: 0.1 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x2a3340, roughness: 0.8, metalness: 0.3 });
+  for (let i = 0; i < 3; i++) {
+    const hangar = new THREE.Mesh(new THREE.BoxGeometry(120, 46, 90), concrete);
+    hangar.position.set(W / 2 + 170, 23, -300 + i * 230); airbase.add(hangar);
+    const roof = new THREE.Mesh(
+      new THREE.CylinderGeometry(46, 46, 120, 16, 1, false, 0, Math.PI), roofMat);
+    roof.rotation.z = Math.PI / 2; roof.position.set(W / 2 + 170, 46, -300 + i * 230); airbase.add(roof);
+  }
+  const tower = new THREE.Mesh(new THREE.BoxGeometry(26, 90, 26), concrete);
+  tower.position.set(-W / 2 - 130, 45, 200); airbase.add(tower);
+  const cab = new THREE.Mesh(
+    new THREE.BoxGeometry(40, 22, 40),
+    new THREE.MeshStandardMaterial({ color: 0x101820, metalness: 0.6, roughness: 0.2, emissive: 0x0a2030 })
+  );
+  cab.position.set(-W / 2 - 130, 100, 200); airbase.add(cab);
+}
+buildAirbase();
+
+// soft ground shadow tracked under the player jet
+const jetShadow = new THREE.Mesh(
+  new THREE.CircleGeometry(16, 24),
+  new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.32, depthWrite: false })
+);
+jetShadow.rotation.x = -Math.PI / 2;
+scene.add(jetShadow);
+
+// ===================================================================
 // Projectiles / enemies / particles
 // ===================================================================
 let bullets = [], missiles = [], enemies = [], enemyShots = [];
 
 const bulletGeo = new THREE.SphereGeometry(0.6, 6, 6);
+const tracerGeo = new THREE.CylinderGeometry(0.22, 0.22, 7, 6); // elongated tracer round
 const bulletMat = new THREE.MeshBasicMaterial({ color: 0xffe680 });
-bulletMat.color.multiplyScalar(1.7);          // push into HDR so it blooms
+bulletMat.color.multiplyScalar(2.2);          // push into HDR so it blooms
 const enemyShotMat = new THREE.MeshBasicMaterial({ color: 0xff5b6e });
-enemyShotMat.color.multiplyScalar(1.7);
+enemyShotMat.color.multiplyScalar(2.2);
 const missileGeo = new THREE.CylinderGeometry(0.25, 0.25, 2.2, 6);
 const missileMat = new THREE.MeshStandardMaterial({ color: 0xdddddd, emissive: 0x552200, metalness: 0.6, roughness: 0.4 });
 
@@ -490,6 +653,29 @@ function updateParticles(dt) {
   particleGeo.attributes.color.needsUpdate = true;
 }
 
+// additive flash spheres for explosions / impacts (punchy, short-lived)
+let flashes = [];
+const flashGeo = new THREE.SphereGeometry(1, 12, 8);
+function spawnFlash(pos, size, color = 0xfff1c0) {
+  const m = new THREE.Mesh(flashGeo, new THREE.MeshBasicMaterial({
+    color, transparent: true, opacity: 0.95,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  }));
+  m.position.copy(pos);
+  m.userData = { life: 0.34, max: 0.34, size };
+  flashes.push(m); scene.add(m);
+}
+function updateFlashes(dt) {
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    const f = flashes[i];
+    f.userData.life -= dt;
+    if (f.userData.life <= 0) { scene.remove(f); f.material.dispose(); flashes.splice(i, 1); continue; }
+    const t = 1 - f.userData.life / f.userData.max;
+    f.scale.setScalar(f.userData.size * (0.4 + t * 1.5));
+    f.material.opacity = (1 - t) * 0.9;
+  }
+}
+
 // ===================================================================
 // Screen feedback
 // ===================================================================
@@ -511,14 +697,17 @@ function fireCannon() {
   if (player.gunCooldown > 0) return;
   player.gunCooldown = 0.09;
   const fwd = forwardOf(jet, _v);
+  const axis = _q.setFromUnitVectors(_v3.set(0, 1, 0), fwd); // align tracer with flight
   for (const off of [-1.5, 1.5]) {
     const right = _v2.set(1, 0, 0).applyQuaternion(jet.quaternion).multiplyScalar(off);
-    const mesh = new THREE.Mesh(bulletGeo, bulletMat);
+    const mesh = new THREE.Mesh(tracerGeo, bulletMat);
     mesh.position.copy(jet.position).add(right).addScaledVector(fwd, 12);
+    mesh.quaternion.copy(axis);
     mesh.userData = { vel: fwd.clone().multiplyScalar(420 + player.speed), life: 1.6 };
     bullets.push(mesh); scene.add(mesh);
   }
-  spawnParticles(_v3.copy(jet.position).addScaledVector(fwd, 14), 2, 0xffd24d, 6, 0.15);
+  // muzzle spark
+  spawnParticles(_v3.copy(jet.position).addScaledVector(fwd, 15), 3, 0xffe680, 8, 0.12);
   SFX.gun();
 }
 
@@ -536,10 +725,16 @@ function fireMissile() {
 }
 
 function enemyFire(e) {
-  const dir = _v.copy(jet.position).sub(e.position).normalize();
-  const mesh = new THREE.Mesh(bulletGeo, enemyShotMat);
+  const shotSpeed = 200;
+  const d = jet.position.distanceTo(e.position);
+  // lead the player's flight path so the shot is a real threat (but dodgeable)
+  const dir = _v.copy(jet.position).addScaledVector(
+    _v3.set(jetBody.velocity.x, jetBody.velocity.y, jetBody.velocity.z), (d / shotSpeed) * 0.6
+  ).sub(e.position).normalize();
+  const mesh = new THREE.Mesh(tracerGeo, enemyShotMat);
   mesh.position.copy(e.position);
-  mesh.userData = { vel: dir.multiplyScalar(180).clone(), life: 3 };
+  mesh.quaternion.setFromUnitVectors(_v2.set(0, 1, 0), dir);
+  mesh.userData = { vel: dir.clone().multiplyScalar(shotSpeed), life: 3 };
   enemyShots.push(mesh); scene.add(mesh);
 }
 
@@ -551,18 +746,24 @@ let spawnTimer = 0, spawnInterval = 2.4;
 function spawnEnemy() {
   const e = makeEnemyJet();
   e.scale.setScalar(3);
+  const glow = e.userData.glow;
   const a = rand(0, Math.PI * 2), dist = rand(750, 1150);
   e.position.set(
     jet.position.x + Math.cos(a) * dist,
     THREE.MathUtils.clamp(jet.position.y + rand(-120, 120), 60, 800),
     jet.position.z + Math.sin(a) * dist
   );
-  e.userData = { speed: rand(70, 110), health: 2, fireCooldown: rand(1, 2.5), vel: new THREE.Vector3() };
+  e.userData = {
+    speed: rand(85, 120), health: 2, fireCooldown: rand(1, 2.5),
+    vel: new THREE.Vector3(), mode: "pursue", modeTimer: 0,
+    turnRate: rand(1.5, 2.5), bank: 0, breakDir: new THREE.Vector3(0, 1, 0), glow,
+  };
   enemies.push(e); scene.add(e);
 }
 
 function destroyEnemy(i) {
   const e = enemies[i];
+  spawnFlash(e.position, 8);
   spawnParticles(e.position, 40, 0xff8a3d, 90, 1.2);
   spawnParticles(e.position, 20, 0xffd24d, 60, 1.0);
   addPopup(e.position, "+100", HUD);
@@ -591,9 +792,24 @@ window.addEventListener("keydown", (e) => {
   keys[e.code] = true;
   if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab"].includes(e.code) && running) e.preventDefault();
   if (e.code === "Tab" && running) cycleTarget();
+  if (e.code === "KeyG" && running && !player.onGround) {
+    player.gearDown = !player.gearDown;
+    if (SFX.gear) SFX.gear();
+  }
   if (!running && e.code === "Enter") startGame();
 });
 window.addEventListener("keyup", (e) => { keys[e.code] = false; });
+
+// mouse firing — left = cannon (hold), right = missile
+window.addEventListener("contextmenu", (e) => e.preventDefault());
+window.addEventListener("mousedown", (e) => {
+  if (!running) return;
+  if (e.button === 0) keys["Space"] = true;
+  else if (e.button === 2) fireMissile();
+});
+window.addEventListener("mouseup", (e) => {
+  if (e.button === 0) keys["Space"] = false;
+});
 
 function cycleTarget() {
   if (!enemies.length) return;
@@ -609,8 +825,8 @@ let running = false, score = 0, kills = 0;
 const prevFwd = new THREE.Vector3(0, 0, -1);
 
 function update(dt) {
-  // --- fly-by-wire attitude command (authority scales with airspeed) ---
-  const pitchRate = 1.4, rollRate = 2.2, yawRate = 0.7;
+  // --- pilot inputs ---
+  const pitchRate = 1.6, rollRate = 2.8, yawRate = 0.7;
   let pitch = 0, roll = 0, yaw = 0;
   if (keys["KeyW"] || keys["ArrowUp"]) pitch += 1;
   if (keys["KeyS"] || keys["ArrowDown"]) pitch -= 1;
@@ -618,62 +834,84 @@ function update(dt) {
   if (keys["KeyD"] || keys["ArrowRight"]) roll -= 1;
   if (keys["KeyQ"]) yaw += 1;
   if (keys["KeyE"]) yaw -= 1;
-
-  let speed = Math.hypot(jetBody.velocity.x, jetBody.velocity.y, jetBody.velocity.z);
-  const authority = THREE.MathUtils.clamp(speed / 90, 0.3, 1.5);
-  jet.rotateX(pitch * pitchRate * dt * authority);
-  jet.rotateZ(roll * rollRate * dt * authority);
-  jet.rotateY(yaw * yawRate * dt * authority);
-  jet.rotateY(roll * 0.9 * dt * authority); // coordinated bank-turn
-  jetBody.quaternion.set(jet.quaternion.x, jet.quaternion.y, jet.quaternion.z, jet.quaternion.w);
-
   player.afterburner = !!(keys["ShiftLeft"] || keys["ShiftRight"]);
 
-  // --- aerodynamic forces (cannon integrates the motion) ---
-  const fwd = forwardOf(jet, _v);                              // nose direction
-  const up = _v2.set(0, 1, 0).applyQuaternion(jet.quaternion); // wing-lift axis
-  const vel = _v3.set(jetBody.velocity.x, jetBody.velocity.y, jetBody.velocity.z);
-  const velDir = speed > 1e-3 ? _p.copy(vel).multiplyScalar(1 / speed) : _p.copy(fwd);
-  const align = THREE.MathUtils.clamp(fwd.dot(velDir), -1, 1); // 1 = flying where you point
+  let speed = Math.hypot(jetBody.velocity.x, jetBody.velocity.y, jetBody.velocity.z);
+  let lowAlt = false;
 
-  const thrust = player.afterburner ? T_BOOST : T_CRUISE;
-  const dragMag = (DRAG + INDUCED * (1 - align)) * speed * speed;
-  // lift rises with airspeed (stalls when slow) and with back-stick (pull G)
-  const liftMag = THREE.MathUtils.clamp(speed / 90, 0, 2.4) * GRAV * (1 + 0.6 * Math.max(0, pitch));
+  if (player.onGround) {
+    // --- takeoff roll / taxi / rollout (handled kinematically) ---
+    speed = updateGroundRoll(dt, pitch, yaw);
+  } else {
+    // --- fly-by-wire attitude command (authority scales with airspeed) ---
+    const authority = THREE.MathUtils.clamp(speed / 90, 0.3, 1.5);
+    jet.rotateX(pitch * pitchRate * dt * authority);
+    jet.rotateZ(roll * rollRate * dt * authority);
+    jet.rotateY(yaw * yawRate * dt * authority);
+    jet.rotateY(roll * 0.9 * dt * authority); // coordinated bank-turn
+    jetBody.quaternion.set(jet.quaternion.x, jet.quaternion.y, jet.quaternion.z, jet.quaternion.w);
 
-  _cf.set(
-    fwd.x * thrust - velDir.x * dragMag + up.x * liftMag,
-    fwd.y * thrust - velDir.y * dragMag + up.y * liftMag,
-    fwd.z * thrust - velDir.z * dragMag + up.z * liftMag
-  );
-  jetBody.applyForce(_cf);            // at centre of mass — no parasitic torque
-  physWorld.step(1 / 120, dt, 4);
+    // --- aerodynamic forces (cannon integrates the motion) ---
+    const fwd = forwardOf(jet, _v);                              // nose direction
+    const up = _v2.set(0, 1, 0).applyQuaternion(jet.quaternion); // wing-lift axis
+    const vel = _v3.set(jetBody.velocity.x, jetBody.velocity.y, jetBody.velocity.z);
+    const velDir = speed > 1e-3 ? _p.copy(vel).multiplyScalar(1 / speed) : _p.copy(fwd);
+    const align = THREE.MathUtils.clamp(fwd.dot(velDir), -1, 1); // 1 = flying where you point
 
-  jet.position.set(jetBody.position.x, jetBody.position.y, jetBody.position.z);
+    const thrust = player.afterburner ? T_BOOST : T_CRUISE;
+    const dragMag = (DRAG + INDUCED * (1 - align)) * speed * speed;
+    // lift rises with airspeed (stalls when slow) and with back-stick (pull G)
+    const liftMag = THREE.MathUtils.clamp(speed / 90, 0, 2.4) * GRAV * (1 + 0.6 * Math.max(0, pitch));
+
+    _cf.set(
+      fwd.x * thrust - velDir.x * dragMag + up.x * liftMag,
+      fwd.y * thrust - velDir.y * dragMag + up.y * liftMag,
+      fwd.z * thrust - velDir.z * dragMag + up.z * liftMag
+    );
+    jetBody.applyForce(_cf);            // at centre of mass — no parasitic torque
+    physWorld.step(1 / 120, dt, 4);
+    jet.position.set(jetBody.position.x, jetBody.position.y, jetBody.position.z);
+
+    // structural G = wing load factor
+    player.gForce += (liftMag / GRAV - player.gForce) * Math.min(1, dt * 6);
+
+    // ceiling
+    if (jet.position.y > 1200) {
+      jet.position.y = 1200; jetBody.position.y = 1200;
+      if (jetBody.velocity.y > 0) jetBody.velocity.y = 0;
+    }
+    // ground contact → land or crash
+    if (jet.position.y <= GEAR_HEIGHT) {
+      attemptLanding();
+    } else if (jet.position.y < 90) {
+      // suppress the pull-up nag when set up to land on the runway
+      const lining = player.gearDown && Math.abs(jet.position.x - RUNWAY.x) < RUNWAY.width;
+      if (!lining) lowAlt = true;
+    }
+
+    // arena wrap (horizontal)
+    const ARENA = 5000;
+    if (jet.position.x > ARENA) jet.position.x = -ARENA;
+    if (jet.position.x < -ARENA) jet.position.x = ARENA;
+    if (jet.position.z > ARENA) jet.position.z = -ARENA;
+    if (jet.position.z < -ARENA) jet.position.z = ARENA;
+    jetBody.position.set(jet.position.x, jet.position.y, jet.position.z);
+  }
+
   player.speed = speed;
   SFX.setEngine(
     THREE.MathUtils.clamp((speed - player.minSpeed) / (player.boostSpeed - player.minSpeed), 0, 1),
     player.afterburner
   );
 
-  // structural G = wing load factor
-  player.gForce += (liftMag / GRAV - player.gForce) * Math.min(1, dt * 6);
+  const fwd = forwardOf(jet, _v);
   prevFwd.copy(fwd);
+  updateGear(dt);
+  updateShadow();
 
-  let lowAlt = false;
-  if (jet.position.y < 25) {
-    jet.position.y = 25; jetBody.position.y = 25;
-    if (jetBody.velocity.y < 0) jetBody.velocity.y = 0;
-    damagePlayer(20 * dt * 4); lowAlt = true;
-  } else if (jet.position.y < 60) lowAlt = true;
-  if (jet.position.y > 1200) { jet.position.y = 1200; jetBody.position.y = 1200; }
-
-  const ARENA = 5000;
-  if (jet.position.x > ARENA) jet.position.x = -ARENA;
-  if (jet.position.x < -ARENA) jet.position.x = ARENA;
-  if (jet.position.z > ARENA) jet.position.z = -ARENA;
-  if (jet.position.z < -ARENA) jet.position.z = ARENA;
-  jetBody.position.set(jet.position.x, jet.position.y, jet.position.z);
+  // gear warning: low and descending with the gear still up
+  warnState.gearWarn = !player.onGround && !player.gearDown &&
+    jet.position.y < 220 && jetBody.velocity.y < -5;
 
   // engine trail + exhaust
   const tail = _v3.copy(jet.position).addScaledVector(fwd, -10);
@@ -692,11 +930,13 @@ function update(dt) {
   // --- target lock acquisition (closest to boresight, in front, in range) ---
   acquireLock(fwd, dt);
 
-  // --- spawn ---
-  spawnTimer += dt;
-  if (spawnTimer >= spawnInterval) {
-    spawnTimer = 0; spawnEnemy();
-    if (spawnInterval > 0.9) spawnInterval -= 0.04;
+  // --- spawn (only once airborne and climbed out) ---
+  if (!player.onGround && jet.position.y > 100) {
+    spawnTimer += dt;
+    if (spawnTimer >= spawnInterval) {
+      spawnTimer = 0; spawnEnemy();
+      if (spawnInterval > 0.9) spawnInterval -= 0.04;
+    }
   }
 
   // --- bullets ---
@@ -737,7 +977,9 @@ function update(dt) {
     m.position.addScaledVector(m.userData.dir, m.userData.speed * dt);
     m.quaternion.setFromUnitVectors(_v3.set(0, 1, 0), m.userData.dir);
     m.userData.life -= dt;
-    spawnParticles(m.position, 2, 0xffb24d, 8, 0.4);
+    const mtail = _p.copy(m.position).addScaledVector(m.userData.dir, -1.4);
+    spawnParticles(mtail, 1, 0xffd9a0, 3, 0.4);   // hot exhaust
+    spawnParticles(mtail, 2, 0xcfd6dd, 6, 0.8);   // smoke trail
     if (m.userData.life <= 0) { scene.remove(m); missiles.splice(i, 1); continue; }
     for (let j = enemies.length - 1; j >= 0; j--) {
       const e = enemies[j];
@@ -750,26 +992,73 @@ function update(dt) {
     }
   }
 
-  // --- enemies ---
+  // --- enemies (dogfight AI: pursue / attack / break, banking into turns) ---
   let threat = false;
   for (let i = enemies.length - 1; i >= 0; i--) {
     const e = enemies[i];
-    const toPlayer = _v2.copy(jet.position).sub(e.position);
-    const d = toPlayer.length();
-    _q.setFromUnitVectors(_v3.set(0, 0, -1), toPlayer.clone().normalize());
-    e.quaternion.slerp(_q, Math.min(1, dt * 1.2));
-    const ef = forwardOf(e, _v3);
-    e.userData.vel.copy(ef).multiplyScalar(e.userData.speed);
-    e.position.addScaledVector(ef, e.userData.speed * dt);
-    spawnParticles(_p.copy(e.position).addScaledVector(ef, -6), 1, 0xff7a3d, 4, 0.25);
+    const ud = e.userData;
+    const toP = _v.copy(jet.position).sub(e.position);
+    const d = toP.length();
+    const dir = _v2.copy(toP).multiplyScalar(1 / Math.max(d, 1e-3)); // unit dir to player
+    const ef = forwardOf(e, _v3);                                    // current heading
+    const ahead = ef.dot(dir);
 
-    e.userData.fireCooldown -= dt;
-    if (e.userData.fireCooldown <= 0 && d < 900) {
-      enemyFire(e); e.userData.fireCooldown = rand(1.2, 2.5);
+    // state machine — close in, take a shot, break off after a merge, re-engage
+    ud.modeTimer -= dt;
+    if (ud.mode === "break") {
+      if (ud.modeTimer <= 0 && d > 520) ud.mode = "pursue";
+    } else if (d < 250 || ahead < -0.15) {
+      ud.mode = "break";
+      ud.modeTimer = rand(1.1, 2.0);
+      ud.breakDir.set(rand(-1, 1), rand(0.15, 0.8), rand(-1, 1)).normalize();
+    } else {
+      ud.mode = d < 720 ? "attack" : "pursue";
     }
-    if (d < 700) threat = true;
 
-    if (d < 24) { spawnParticles(e.position, 30, 0xff8a3d, 90, 1.0); destroyEnemy(i); damagePlayer(25); }
+    // desired heading
+    const desired = _p;
+    if (ud.mode === "break") desired.copy(ud.breakDir);
+    else desired.copy(dir);
+    if (e.position.y < 140) desired.y += (140 - e.position.y) / 160;      // pull off the deck
+    else if (e.position.y > 900) desired.y -= (e.position.y - 900) / 200; // stay below the ceiling
+    desired.normalize();
+
+    // bank into the turn (visual roll)
+    const side = _eRight.crossVectors(ef, desired).y;
+    const targetBank = THREE.MathUtils.clamp(-side * 3, -1.15, 1.15);
+    ud.bank += (targetBank - ud.bank) * Math.min(1, dt * 3);
+    _eUp.set(0, 1, 0).applyAxisAngle(desired, ud.bank);
+
+    // orient toward the desired heading with that bank, smoothly
+    _m4.lookAt(_zero, desired, _eUp);
+    _q.setFromRotationMatrix(_m4);
+    e.quaternion.slerp(_q, Math.min(1, dt * ud.turnRate));
+
+    // fly along the new heading
+    const fwd = forwardOf(e, _v3);
+    ud.vel.copy(fwd).multiplyScalar(ud.speed);
+    e.position.addScaledVector(fwd, ud.speed * dt);
+    spawnParticles(_eRight.copy(e.position).addScaledVector(fwd, -6), 1, 0xff7a3d, 4, 0.25);
+    if (ud.glow) ud.glow.material.opacity = rand(0.7, 1);
+
+    // guns — only with a firing solution
+    ud.fireCooldown -= dt;
+    if (ud.mode === "attack" && ahead > 0.95 && d < 820 && ud.fireCooldown <= 0) {
+      enemyFire(e); ud.fireCooldown = rand(0.7, 1.5);
+    }
+    if (d < 800) threat = true;
+
+    // merge collision — they take a clip and break, no kamikaze
+    if (d < 20) {
+      damagePlayer(16);
+      spawnParticles(e.position, 10, 0xff8a3d, 40, 0.5);
+      ud.mode = "break"; ud.modeTimer = rand(1.2, 2.0);
+      ud.breakDir.set(
+        e.position.x - jet.position.x,
+        e.position.y - jet.position.y + 60,
+        e.position.z - jet.position.z
+      ).normalize();
+    }
   }
 
   // --- enemy shots ---
@@ -802,8 +1091,137 @@ function update(dt) {
     if (popups[i].life <= 0) popups.splice(i, 1);
   }
 
+  updateFlashes(dt);
   updateParticles(dt);
   updateCamera(dt);
+}
+
+// ===================================================================
+// Ground handling — takeoff roll, taxi and rollout after landing
+// ===================================================================
+function updateGroundRoll(dt, pitchInput, yawInput) {
+  // nose-wheel steering
+  jet.rotateY(yawInput * 0.5 * dt);
+  // auto-level the wings on the wheels
+  const right = _v.set(1, 0, 0).applyQuaternion(jet.quaternion);
+  const up = _v2.set(0, 1, 0).applyQuaternion(jet.quaternion);
+  const rollAngle = Math.atan2(right.y, up.y);
+  jet.rotateZ(-rollAngle * Math.min(1, dt * 6));
+
+  // throttle: afterburner powers the takeoff roll, otherwise wheel-brake drag
+  let gspeed = player.groundSpeed;
+  gspeed += (player.afterburner ? GROUND_ACCEL_AB : 0) * dt;
+  gspeed -= gspeed * (player.afterburner ? 0.05 : GROUND_FRICTION) * dt;
+  if (!player.afterburner && gspeed < 0.4) gspeed = 0;
+
+  // rotate the nose once we have takeoff speed; otherwise hold it level
+  if (gspeed >= ROTATE_SPEED && pitchInput > 0) {
+    jet.rotateX(pitchInput * 1.0 * dt);
+  } else {
+    const pa = Math.asin(THREE.MathUtils.clamp(forwardOf(jet, _v3).y, -1, 1));
+    if (pa > 0.001) jet.rotateX(-pa * Math.min(1, dt * 4));
+  }
+
+  // roll forward along the flattened heading
+  const fwd = forwardOf(jet, _v);
+  const horiz = _v2.set(fwd.x, 0, fwd.z);
+  if (horiz.lengthSq() < 1e-5) horiz.set(0, 0, -1);
+  horiz.normalize();
+  jet.position.x += horiz.x * gspeed * dt;
+  jet.position.z += horiz.z * gspeed * dt;
+  jet.position.y = GEAR_HEIGHT;
+  jetBody.position.set(jet.position.x, GEAR_HEIGHT, jet.position.z);
+  jetBody.velocity.set(horiz.x * gspeed, 0, horiz.z * gspeed);
+  jetBody.quaternion.set(jet.quaternion.x, jet.quaternion.y, jet.quaternion.z, jet.quaternion.w);
+  player.groundSpeed = gspeed;
+  player.gForce = 1;
+
+  // tyre dust while rolling
+  if (gspeed > 12) {
+    const back = _v3.copy(jet.position).addScaledVector(fwd, -8);
+    back.y = RUNWAY.y + 1;
+    spawnParticles(back, 1, 0xb8a88a, 5, 0.4);
+  }
+
+  // liftoff once rotated with enough speed
+  const noseUp = Math.asin(THREE.MathUtils.clamp(forwardOf(jet, _v3).y, -1, 1));
+  if (gspeed >= ROTATE_SPEED && pitchInput > 0 && noseUp > 0.07) {
+    player.onGround = false;
+    player.everAirborne = true;
+    player.landScored = false;
+    const f = forwardOf(jet, _v);
+    jetBody.velocity.set(f.x * gspeed, f.y * gspeed, f.z * gspeed);
+  }
+
+  // rollout after a landing: bleed off, then repair + rearm
+  player.repairing = false;
+  if (player.everAirborne && gspeed < 30) {
+    if (player.health < 100) {
+      player.repairing = true;
+      player.health = Math.min(100, player.health + 25 * dt);
+    }
+    if (gspeed < 8 && player.missiles < 6) { player.missiles = 6; player.repairing = true; }
+    if (!player.landScored) {
+      player.landScored = true;
+      score += 250; addPopup(jet.position, "+250 LANDED", HUD);
+    }
+  }
+  return gspeed;
+}
+
+// runway touchdown vs. crash, called when the airborne jet reaches gear height
+function attemptLanding() {
+  const vs = Math.max(0, -jetBody.velocity.y);   // descent rate
+  const { pitch, roll } = attitude();
+  const onRunway = Math.abs(jet.position.x - RUNWAY.x) < RUNWAY.width * 0.7 &&
+                   Math.abs(jet.position.z - RUNWAY.z) < RUNWAY.length * 0.5;
+  const gearOK = player.gear > 0.85;
+  const goodTouch = gearOK && onRunway && Math.abs(roll) < 0.4 &&
+                    pitch > -4 && pitch < 20 && vs < TOUCHDOWN_VS;
+  const survivable = gearOK && onRunway && vs < TOUCHDOWN_VS * 1.8 && Math.abs(roll) < 0.7;
+
+  // plant on the wheels
+  jet.position.y = GEAR_HEIGHT;
+  jetBody.position.y = GEAR_HEIGHT;
+  jetBody.velocity.y = 0;
+  player.groundSpeed = Math.hypot(jetBody.velocity.x, jetBody.velocity.z);
+  player.onGround = true;
+
+  const tp = _v.copy(jet.position); tp.y = RUNWAY.y + 1;
+  spawnParticles(tp, 26, 0xcdbd97, 40 + vs, 0.9);
+  addShake(Math.min(0.9, vs / 90));
+
+  if (goodTouch) {
+    if (SFX.touchdown) SFX.touchdown();
+    addPopup(jet.position, "TOUCHDOWN", HUD);
+  } else if (survivable) {
+    if (SFX.touchdown) SFX.touchdown();
+    addPopup(jet.position, "HARD LANDING", WARN);
+    damagePlayer(24 + vs * 0.4);
+  } else {
+    spawnFlash(jet.position, 10);
+    spawnParticles(jet.position, 60, 0xff8a3d, 130, 1.4);
+    SFX.explosion(); addShake(1.0);
+    damagePlayer(70);
+  }
+}
+
+// animate gear deploy/retract (auto-retract on climb-out)
+function updateGear(dt) {
+  if (player.onGround) player.gearDown = true;
+  else if (player.gearDown && jet.position.y > 120 && jetBody.velocity.y > 2) player.gearDown = false;
+  player.gear += ((player.gearDown ? 1 : 0) - player.gear) * Math.min(1, dt * 4);
+  const g = jet.userData.gear;
+  if (g) { g.visible = player.gear > 0.02; g.scale.y = Math.max(0.02, player.gear); }
+}
+
+// ground shadow scales / fades with altitude
+function updateShadow() {
+  const a = Math.max(0, jet.position.y - RUNWAY.y);
+  jetShadow.position.set(jet.position.x, RUNWAY.y + 0.3, jet.position.z);
+  jetShadow.scale.setScalar(THREE.MathUtils.clamp(1 + a / 160, 1, 6));
+  jetShadow.material.opacity = THREE.MathUtils.clamp(0.34 - a / 1600, 0.03, 0.34);
+  jetShadow.visible = a < 1500;
 }
 
 function acquireLock(fwd, dt) {
@@ -839,12 +1257,13 @@ function acquireLock(fwd, dt) {
 // ===================================================================
 // Warning audio cadence
 // ===================================================================
-const warnState = { threat: false, lowAlt: false, lowHealth: false };
+const warnState = { threat: false, lowAlt: false, lowHealth: false, gearWarn: false };
 let warnTimer = 0;
 function tickWarnAudio(dt) {
   warnTimer -= dt;
   if (warnTimer > 0) return;
   if (warnState.lowAlt) { SFX.warn(); warnTimer = 0.4; }
+  else if (warnState.gearWarn) { SFX.warn(); warnTimer = 0.6; }
   else if (warnState.lowHealth) { SFX.warn(); warnTimer = 0.8; }
   else if (warnState.threat) { SFX.warn(); warnTimer = 1.1; }
 }
@@ -939,6 +1358,27 @@ function drawBoresight(cx, cy) {
   hctx.stroke();
   hctx.beginPath(); hctx.arc(cx, cy, 3, 0, Math.PI * 2); hctx.stroke();
   noGlow();
+}
+
+// flight-path marker (velocity vector) — where the jet is actually going
+function drawFlightPath() {
+  const vx = jetBody.velocity.x, vy = jetBody.velocity.y, vz = jetBody.velocity.z;
+  const sp = Math.hypot(vx, vy, vz);
+  if (sp < 10) return;
+  const s = toScreen(_v.set(
+    jet.position.x + vx / sp * 220,
+    jet.position.y + vy / sp * 220,
+    jet.position.z + vz / sp * 220));
+  if (s.behind) return;
+  const x = THREE.MathUtils.clamp(s.x, 30, HW - 30);
+  const y = THREE.MathUtils.clamp(s.y, 30, HH - 30);
+  hctx.strokeStyle = HUD; hctx.lineWidth = 1.6; glow(HUD, 5);
+  hctx.beginPath(); hctx.arc(x, y, 7, 0, Math.PI * 2); hctx.stroke();
+  hctx.beginPath();
+  hctx.moveTo(x - 7, y); hctx.lineTo(x - 16, y);
+  hctx.moveTo(x + 7, y); hctx.lineTo(x + 16, y);
+  hctx.moveTo(x, y - 7); hctx.lineTo(x, y - 14);
+  hctx.stroke(); noGlow();
 }
 
 function drawRollArc(cx, cy, roll) {
@@ -1110,6 +1550,18 @@ function drawRadar(cx, cy, r) {
     hctx.fillStyle = lock ? DANGER : "#ff8a3d"; glow(hctx.fillStyle, lock ? 6 : 3);
     hctx.beginPath(); hctx.arc(sx, sy, lock ? 4 : 3, 0, Math.PI * 2); hctx.fill(); noGlow();
   }
+  // home airbase marker (diamond), clamped to the rim if out of range
+  {
+    const bdx = RUNWAY.x - jet.position.x, bdz = RUNWAY.z - jet.position.z;
+    const bd = Math.hypot(bdx, bdz) || 1;
+    const brx = bdx, bry = -bdz;
+    const bpx = brx * cos - bry * sin, bpy = brx * sin + bry * cos;
+    const f = bd > RANGE ? RANGE / bd : 1;
+    const bx = cx + (bpx * f / RANGE) * r, by = cy - (bpy * f / RANGE) * r;
+    hctx.fillStyle = HUD; glow(HUD, 5);
+    hctx.save(); hctx.translate(bx, by); hctx.rotate(Math.PI / 4);
+    hctx.fillRect(-3, -3, 6, 6); hctx.restore(); noGlow();
+  }
   // player triangle at center
   hctx.fillStyle = HUD; glow(HUD, 5);
   hctx.beginPath(); hctx.moveTo(cx, cy - 6); hctx.lineTo(cx - 4, cy + 4); hctx.lineTo(cx + 4, cy + 4);
@@ -1149,6 +1601,7 @@ function drawWarnings(cx, cy) {
     yy += 26;
   };
   if (warnState.lowAlt) flash("▲ PULL UP ▲", DANGER);
+  if (warnState.gearWarn) flash("▼ LOWER GEAR ▼", WARN);
   if (warnState.lowHealth) flash("⚠ HULL CRITICAL ⚠", DANGER);
   if (warnState.threat && !warnState.lowAlt) flash("◆ THREAT ◆", WARN);
 }
@@ -1168,6 +1621,7 @@ function drawHUD() {
 
   drawPitchLadder(cx, cy, pitch, roll);
   drawBoresight(cx, cy);
+  drawFlightPath();
   drawRollArc(cx, cy, roll);
   drawHeadingTape(HW / 2, 50, hdg);
 
@@ -1178,6 +1632,24 @@ function drawHUD() {
   drawRadar(110, HH - 110, 70);
   drawWeapons(HW - 230, HH - 110);
   drawWarnings(cx, cy);
+
+  // landing aids — gear status + vertical speed
+  const gReady = player.gear > 0.85;
+  text(gReady ? "GEAR DN" : (player.gear < 0.15 ? "GEAR UP" : "GEAR.."),
+    HW - 120, HH - 172, { size: 12, color: gReady ? HUD : WARN, align: "center" });
+  const vsr = jetBody.velocity.y;
+  text(`VS ${vsr >= 0 ? "+" : "-"}${Math.abs(Math.round(vsr * 30))}`,
+    HW - 120, HH - 156, { size: 11, color: HUD_DIM, align: "center" });
+
+  // takeoff / landing guidance while on the deck
+  if (player.onGround) {
+    let msg = "", col = WARN;
+    if (player.repairing) { msg = "◀ REARMING · REPAIRING ▶"; col = HUD; }
+    else if (player.everAirborne && player.speed < 30) msg = "READY — HOLD SHIFT TO LAUNCH";
+    else if (player.speed < ROTATE_SPEED) msg = "HOLD SHIFT · AFTERBURNER";
+    else msg = "PULL BACK TO ROTATE";
+    text(msg, cx, cy + 80, { size: 15, color: col, align: "center", weight: "bold" });
+  }
 
   // top-left status block
   text("F-117 NIGHTHAWK", 24, 26, { size: 14, weight: "bold" });
@@ -1240,19 +1712,22 @@ function clearGroup(arr) { for (const o of arr) scene.remove(o); arr.length = 0;
 function startGame() {
   SFX.init();
   score = 0; kills = 0;
-  jet.position.set(0, 300, 0);
+  // spawn parked on the runway threshold, pointed down the centerline (north / -z)
+  jet.position.set(RUNWAY.x, GEAR_HEIGHT, RUNWAY.length / 2 - 200);
   jet.quaternion.identity();
-  jetBody.position.set(0, 300, 0);
+  jetBody.position.set(jet.position.x, GEAR_HEIGHT, jet.position.z);
   jetBody.quaternion.set(0, 0, 0, 1);
-  jetBody.velocity.set(0, 0, -90);   // already moving forward
+  jetBody.velocity.set(0, 0, 0);
   jetBody.angularVelocity.set(0, 0, 0);
   jetBody.force.set(0, 0, 0);
   jetBody.torque.set(0, 0, 0);
-  player.speed = 90; player.health = 100; player.missiles = 6;
+  player.speed = 0; player.health = 100; player.missiles = 6;
   player.invuln = 1.0; player.gunCooldown = 0; player.missileCooldown = 0;
   player.lockTarget = null; player.lockProgress = 0; player.gForce = 1;
+  player.onGround = true; player.everAirborne = false; player.landScored = false;
+  player.repairing = false; player.groundSpeed = 0; player.gear = 1; player.gearDown = true;
   prevFwd.set(0, 0, -1).applyQuaternion(jet.quaternion);
-  clearGroup(bullets); clearGroup(missiles); clearGroup(enemies); clearGroup(enemyShots);
+  clearGroup(bullets); clearGroup(missiles); clearGroup(enemies); clearGroup(enemyShots); clearGroup(flashes);
   particles = []; particleGeo.setDrawRange(0, 0);
   popups = []; shake = 0; dmgOpacity = 0; lockOpacity = 0; hitMarker = 0;
   spawnTimer = 0; spawnInterval = 2.4;
@@ -1264,6 +1739,7 @@ function startGame() {
 
 function gameOver() {
   running = false;
+  spawnFlash(jet.position, 16);
   spawnParticles(jet.position, 80, 0xff8a3d, 140, 1.6);
   SFX.explosion(); SFX.stopEngine(); addShake(1.2);
   el.overlayMsg.innerHTML =
@@ -1276,7 +1752,7 @@ function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
   if (running) update(dt);
-  else updateParticles(dt);
+  else { updateFlashes(dt); updateParticles(dt); }
   composer.render();
   drawHUD();
 }
@@ -1284,6 +1760,6 @@ function animate() {
 document.getElementById("start-btn").addEventListener("click", startGame);
 
 buildClouds();
-jet.position.set(0, 300, 0);
+jet.position.set(RUNWAY.x, GEAR_HEIGHT, RUNWAY.length / 2 - 200);
 updateCamera(1);
 animate();
