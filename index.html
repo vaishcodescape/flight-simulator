@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>F-117 Nighthawk — Combat Simulator</title>
+  <link rel="stylesheet" href="index.css">
+</head>
+<body>
+  <div id="game">
+    <!-- 3D scene -->
+    <canvas id="canvas"></canvas>
+    <!-- vector HUD drawn each frame -->
+    <canvas id="hud-canvas"></canvas>
+
+    <!-- full-screen feedback layers -->
+    <div id="damage-flash"></div>
+    <div id="lock-flash"></div>
+    <div id="vignette"></div>
+    <div id="scanlines"></div>
+
+    <!-- Briefing / debrief overlay -->
+    <div id="overlay">
+      <div class="panel">
+        <div class="panel-corner tl"></div>
+        <div class="panel-corner tr"></div>
+        <div class="panel-corner bl"></div>
+        <div class="panel-corner br"></div>
+
+        <div class="tag">// CLASSIFIED — BLACK PROGRAM</div>
+        <h1>F-117<br><span>NIGHTHAWK</span></h1>
+        <div class="subtitle">AIR COMBAT SIMULATOR</div>
+        <p id="overlay-msg">Hostiles inbound. Maintain the patrol and splash every bogey on the scope.</p>
+
+        <div class="briefing">
+          <div class="brief-col">
+            <div class="brief-head">FLIGHT</div>
+            <div class="ctl"><span><kbd>W</kbd><kbd>S</kbd></span> Pitch</div>
+            <div class="ctl"><span><kbd>A</kbd><kbd>D</kbd></span> Roll / bank</div>
+            <div class="ctl"><span><kbd>Q</kbd><kbd>E</kbd></span> Rudder</div>
+            <div class="ctl"><span><kbd>Shift</kbd></span> Afterburner</div>
+          </div>
+          <div class="brief-col">
+            <div class="brief-head">WEAPONS</div>
+            <div class="ctl"><span><kbd>Space</kbd></span> 20mm cannon</div>
+            <div class="ctl"><span><kbd>F</kbd></span> AIM missile</div>
+            <div class="ctl"><span><kbd>Tab</kbd></span> Cycle target</div>
+            <div class="ctl"><span class="hint">Hold pipper on a bogey to LOCK</span></div>
+          </div>
+        </div>
+
+        <button id="start-btn">SCRAMBLE</button>
+        <div class="footnote">Press <kbd>Enter</kbd> to engage</div>
+      </div>
+    </div>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+      "cannon-es": "https://esm.sh/cannon-es@0.20.0",
+      "tone": "https://esm.sh/tone@14.8.49"
+    }
+  }
+  </script>
+  <script type="module" src="jet.js"></script>
+</body>
+</html>
