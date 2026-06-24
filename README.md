@@ -1,6 +1,6 @@
 # F-117 NIGHTHAWK — Air Combat Simulator
 
-#### Video Demo: <URL HERE>
+#### Video Demo: <https://youtu.be/-7ItlT-zmD0>
 
 #### Description:
 
